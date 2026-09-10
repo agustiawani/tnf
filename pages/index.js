@@ -5,19 +5,60 @@ import JSZip from 'jszip';
 
 export default function CookieSplitter() {
   const [file, setFile] = useState(null);
-  const [items, setItems] = useState([]);
+  const [cookies, setCookies] = useState([]);
+  const [tokens, setTokens] = useState([]);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef(null);
 
-  // ===== TOAST =====
   const showToast = (message, type = 'success') => {
     setToast({ show: true, message, type });
-    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
+    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3500);
   };
 
-  // ===== HANDLE FILE =====
+  // =====================================================
+  // PARSER: Ekstrak cookie & token dari output NF-CHECK
+  // =====================================================
+  const parseContent = (content) => {
+    const lines = content.split(/\r?\n/);
+    const foundCookies = [];
+    const foundTokens = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      // --- Deteksi baris COOKIE ---
+      // Format: nfvdid=...;NetflixId=...;SecureNetflixId=...
+      if (
+        line.includes('nfvdid=') &&
+        line.includes('NetflixId=') &&
+        line.includes('SecureNetflixId=')
+      ) {
+        const trimmed = line.trim();
+        if (!foundCookies.includes(trimmed)) {
+          foundCookies.push(trimmed);
+        }
+        continue;
+      }
+
+      // --- Deteksi baris TOKEN ---
+      // Format: 🔐 TOKEN: BgiQvuvcAxLC...
+      const tokenMatch = line.match(/🔐\s*TOKEN\s*:\s*(\S+)/i);
+      if (tokenMatch && tokenMatch[1]) {
+        const token = tokenMatch[1].trim();
+        if (!foundTokens.includes(token)) {
+          foundTokens.push(token);
+        }
+      }
+    }
+
+    return { cookies: foundCookies, tokens: foundTokens };
+  };
+
+  // =====================================================
+  // HANDLE FILE
+  // =====================================================
   const handleFile = (selectedFile) => {
     if (!selectedFile) return;
 
@@ -31,27 +72,26 @@ export default function CookieSplitter() {
 
     reader.onload = (e) => {
       const content = e.target.result;
+      const { cookies: c, tokens: t } = parseContent(content);
 
-      // Split berdasarkan baris baru, buang baris kosong
-      const lines = content
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0);
-
-      if (lines.length === 0) {
-        showToast('File kosong atau tidak ada data yang valid.', 'error');
-        setItems([]);
+      if (c.length === 0 && t.length === 0) {
+        showToast('Tidak ada cookie atau token yang terdeteksi.', 'error');
+        setCookies([]);
+        setTokens([]);
         return;
       }
 
-      setItems(lines);
-      showToast(`✅ Berhasil memuat ${lines.length} item!`, 'success');
+      setCookies(c);
+      setTokens(t);
+      showToast(
+        `✅ Terdeteksi ${c.length} cookie & ${t.length} token!`,
+        'success'
+      );
     };
 
     reader.readAsText(selectedFile);
   };
 
-  // ===== DRAG & DROP =====
   const handleDrag = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -66,15 +106,16 @@ export default function CookieSplitter() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       handleFile(e.dataTransfer.files[0]);
     }
   };
 
-  // ===== DOWNLOAD ZIP =====
+  // =====================================================
+  // DOWNLOAD ZIP
+  // =====================================================
   const handleDownloadZip = async () => {
-    if (items.length === 0) {
+    if (cookies.length === 0 && tokens.length === 0) {
       showToast('Tidak ada data untuk diunduh.', 'error');
       return;
     }
@@ -83,27 +124,37 @@ export default function CookieSplitter() {
 
     try {
       const zip = new JSZip();
-      const folder = zip.folder('cookies');
 
-      items.forEach((item, index) => {
-        // Nama file: cookie-001.txt, cookie-002.txt, dst.
-        const filename = `cookie-${String(index + 1).padStart(3, '0')}.txt`;
-        folder.file(filename, item);
-      });
+      if (cookies.length > 0) {
+        const cookieFolder = zip.folder('cookies');
+        cookies.forEach((item, index) => {
+          const filename = `cookie-${String(index + 1).padStart(3, '0')}.txt`;
+          cookieFolder.file(filename, item);
+        });
+      }
+
+      if (tokens.length > 0) {
+        const tokenFolder = zip.folder('tokens');
+        tokens.forEach((item, index) => {
+          const filename = `token-${String(index + 1).padStart(3, '0')}.txt`;
+          tokenFolder.file(filename, item);
+        });
+      }
 
       const blob = await zip.generateAsync({ type: 'blob' });
-
-      // Buat link download
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `cookies-split-${Date.now()}.zip`;
+      link.download = `split-${Date.now()}.zip`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      showToast(`✅ Berhasil membuat ZIP dengan ${items.length} file!`, 'success');
+      showToast(
+        `✅ ZIP berhasil dibuat (${cookies.length} cookie + ${tokens.length} token)!`,
+        'success'
+      );
     } catch (err) {
       console.error(err);
       showToast('Gagal membuat ZIP. Coba lagi.', 'error');
@@ -112,17 +163,17 @@ export default function CookieSplitter() {
     }
   };
 
-  // ===== RESET =====
   const handleReset = () => {
     setFile(null);
-    setItems([]);
+    setCookies([]);
+    setTokens([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
     showToast('Data direset.', 'success');
   };
 
-  // ===== PREVIEW (maks 5 item pertama) =====
-  const previewItems = items.slice(0, 5);
-  const remainingCount = items.length - previewItems.length;
+  const totalItems = cookies.length + tokens.length;
+  const previewCookies = cookies.slice(0, 3);
+  const previewTokens = tokens.slice(0, 3);
 
   return (
     <>
@@ -136,7 +187,6 @@ export default function CookieSplitter() {
       </Head>
 
       <main className="container">
-        {/* TOAST */}
         {toast.show && (
           <div className={`toast toast-${toast.type}`}>
             <span className="toast-icon">{toast.type === 'success' ? '✅' : '❌'}</span>
@@ -144,7 +194,6 @@ export default function CookieSplitter() {
           </div>
         )}
 
-        {/* HEADER */}
         <header>
           <div className="logo">
             <span className="logo-icon">🍪</span>
@@ -153,11 +202,10 @@ export default function CookieSplitter() {
           <span className="tagline">100% Client-Side</span>
         </header>
 
-        {/* INFO */}
         <p className="hint">
-          Upload file <code>.txt</code> yang berisi banyak cookie/token (satu per baris).
-          Tools ini akan memisahkannya menjadi file terpisah dan mengemasnya dalam bentuk
-          <code>.zip</code>.
+          Upload file <code>.txt</code> hasil NF-CHECK atau file cookie biasa. Tools akan
+          <strong> otomatis mendeteksi cookie & token</strong> di dalamnya dan memisahkannya
+          menjadi file terpisah.
         </p>
 
         {/* UPLOAD AREA */}
@@ -183,43 +231,91 @@ export default function CookieSplitter() {
               <div className="upload-title">
                 {dragActive ? 'Lepaskan file di sini' : 'Klik atau seret file .txt ke sini'}
               </div>
-              <div className="upload-sub">Hanya menerima file berformat .txt</div>
+              <div className="upload-sub">Mendukung format NF-CHECK & cookie biasa</div>
             </>
           ) : (
             <>
               <div className="upload-icon">✅</div>
               <div className="upload-title">{file.name}</div>
               <div className="upload-sub">
-                {items.length} item terdeteksi • {(file.size / 1024).toFixed(2)} KB
+                {cookies.length} cookie • {tokens.length} token •{' '}
+                {(file.size / 1024).toFixed(2)} KB
               </div>
             </>
           )}
         </div>
 
-        {/* PREVIEW */}
-        {items.length > 0 && (
+        {/* STATISTIK */}
+        {totalItems > 0 && (
+          <div className="stats-grid">
+            <div className="stat-card stat-cookie">
+              <div className="stat-icon">🍪</div>
+              <div className="stat-count">{cookies.length}</div>
+              <div className="stat-label">Cookie</div>
+            </div>
+            <div className="stat-card stat-token">
+              <div className="stat-icon">🔐</div>
+              <div className="stat-count">{tokens.length}</div>
+              <div className="stat-label">Token</div>
+            </div>
+            <div className="stat-card stat-total">
+              <div className="stat-icon">📦</div>
+              <div className="stat-count">{totalItems}</div>
+              <div className="stat-label">Total File</div>
+            </div>
+          </div>
+        )}
+
+        {/* PREVIEW COOKIES */}
+        {previewCookies.length > 0 && (
           <div className="preview-section">
             <div className="preview-header">
               <span className="preview-title">
-                📋 Pratinjau ({items.length} file akan dibuat)
+                🍪 Pratinjau Cookie ({cookies.length} file)
               </span>
             </div>
-
             <div className="preview-list">
-              {previewItems.map((item, index) => (
+              {previewCookies.map((item, index) => (
                 <div key={index} className="preview-item">
                   <span className="preview-filename">
-                    cookie-{String(index + 1).padStart(3, '0')}.txt
+                    cookies/cookie-{String(index + 1).padStart(3, '0')}.txt
                   </span>
                   <span className="preview-content">
-                    {item.length > 80 ? item.slice(0, 80) + '...' : item}
+                    {item.length > 100 ? item.slice(0, 100) + '...' : item}
                   </span>
                 </div>
               ))}
-
-              {remainingCount > 0 && (
+              {cookies.length > 3 && (
                 <div className="preview-more">
-                  ... dan {remainingCount} file lainnya
+                  ... dan {cookies.length - 3} cookie lainnya
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PREVIEW TOKENS */}
+        {previewTokens.length > 0 && (
+          <div className="preview-section">
+            <div className="preview-header">
+              <span className="preview-title">
+                🔐 Pratinjau Token ({tokens.length} file)
+              </span>
+            </div>
+            <div className="preview-list">
+              {previewTokens.map((item, index) => (
+                <div key={index} className="preview-item">
+                  <span className="preview-filename">
+                    tokens/token-{String(index + 1).padStart(3, '0')}.txt
+                  </span>
+                  <span className="preview-content">
+                    {item.length > 100 ? item.slice(0, 100) + '...' : item}
+                  </span>
+                </div>
+              ))}
+              {tokens.length > 3 && (
+                <div className="preview-more">
+                  ... dan {tokens.length - 3} token lainnya
                 </div>
               )}
             </div>
@@ -231,7 +327,7 @@ export default function CookieSplitter() {
           <button
             className="btn-download"
             onClick={handleDownloadZip}
-            disabled={loading || items.length === 0}
+            disabled={loading || totalItems === 0}
           >
             {loading ? (
               <>
@@ -239,7 +335,7 @@ export default function CookieSplitter() {
                 <span>Membuat ZIP...</span>
               </>
             ) : (
-              <>📦 Download ZIP ({items.length} file)</>
+              <>📦 Download ZIP ({totalItems} file)</>
             )}
           </button>
 
@@ -250,9 +346,10 @@ export default function CookieSplitter() {
           )}
         </div>
 
-        {/* FOOTER */}
         <footer>
-          <p>🔒 Semua proses berjalan di browser Anda — tidak ada file yang diunggah ke server.</p>
+          <p>
+            🔒 Semua proses berjalan di browser Anda — tidak ada file yang diunggah ke server.
+          </p>
         </footer>
       </main>
 
@@ -362,6 +459,7 @@ export default function CookieSplitter() {
           font-size: 12px;
           color: #fcd34d;
         }
+        .hint strong { color: #eaeef2; }
 
         /* UPLOAD */
         .upload-area {
@@ -396,10 +494,42 @@ export default function CookieSplitter() {
           margin-bottom: 4px;
           word-break: break-all;
         }
-        .upload-sub {
-          font-size: 13px;
-          color: #6b7280;
+        .upload-sub { font-size: 13px; color: #6b7280; }
+
+        /* STATS */
+        .stats-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr 1fr;
+          gap: 10px;
+          margin-bottom: 20px;
         }
+        .stat-card {
+          background: rgba(255, 255, 255, 0.03);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          border-radius: 12px;
+          padding: 14px 10px;
+          text-align: center;
+          transition: all 0.2s;
+        }
+        .stat-card:hover { transform: translateY(-2px); }
+        .stat-icon { font-size: 22px; margin-bottom: 4px; }
+        .stat-count {
+          font-size: clamp(20px, 3vw, 26px);
+          font-weight: 700;
+          color: #eaeef2;
+          line-height: 1.2;
+        }
+        .stat-label {
+          font-size: 11px;
+          font-weight: 600;
+          color: #6b7280;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          margin-top: 2px;
+        }
+        .stat-cookie .stat-count { color: #fcd34d; }
+        .stat-token .stat-count { color: #60a5fa; }
+        .stat-total .stat-count { color: #34d399; }
 
         /* PREVIEW */
         .preview-section {
@@ -407,19 +537,15 @@ export default function CookieSplitter() {
           border: 1px solid rgba(255, 255, 255, 0.06);
           border-radius: 16px;
           padding: 16px;
-          margin-bottom: 20px;
+          margin-bottom: 16px;
         }
         .preview-header { margin-bottom: 12px; }
-        .preview-title {
-          font-size: 14px;
-          font-weight: 600;
-          color: #9ca3af;
-        }
+        .preview-title { font-size: 14px; font-weight: 600; color: #9ca3af; }
         .preview-list {
           display: flex;
           flex-direction: column;
           gap: 8px;
-          max-height: 260px;
+          max-height: 220px;
           overflow-y: auto;
           padding-right: 4px;
         }
@@ -428,15 +554,12 @@ export default function CookieSplitter() {
           border-radius: 8px;
           padding: 10px 12px;
           font-family: 'SF Mono', 'Fira Code', monospace;
-          font-size: 12px;
+          font-size: 11px;
           display: flex;
           flex-direction: column;
           gap: 4px;
         }
-        .preview-filename {
-          color: #60a5fa;
-          font-weight: 600;
-        }
+        .preview-filename { color: #60a5fa; font-weight: 600; }
         .preview-content {
           color: #9ca3af;
           word-break: break-all;
@@ -444,9 +567,9 @@ export default function CookieSplitter() {
         }
         .preview-more {
           text-align: center;
-          font-size: 13px;
+          font-size: 12px;
           color: #6b7280;
-          padding: 8px 0;
+          padding: 6px 0;
           font-style: italic;
         }
 
@@ -480,11 +603,7 @@ export default function CookieSplitter() {
           transform: scale(1.01);
           box-shadow: 0 8px 32px rgba(229, 9, 20, 0.45);
         }
-        .btn-download:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-          transform: none;
-        }
+        .btn-download:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
         .btn-reset {
           padding: 12px 20px;
           border: none;
@@ -497,9 +616,7 @@ export default function CookieSplitter() {
           transition: all 0.2s;
           min-height: 44px;
         }
-        .btn-reset:hover:not(:disabled) {
-          background: rgba(255, 255, 255, 0.12);
-        }
+        .btn-reset:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
 
         /* SPINNER */
         .spinner {
@@ -512,9 +629,7 @@ export default function CookieSplitter() {
           animation: spin 0.7s linear infinite;
           flex-shrink: 0;
         }
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
+        @keyframes spin { to { transform: rotate(360deg); } }
 
         /* FOOTER */
         footer {
@@ -523,11 +638,7 @@ export default function CookieSplitter() {
           border-top: 1px solid rgba(255, 255, 255, 0.04);
           text-align: center;
         }
-        footer p {
-          font-size: 12px;
-          color: #6b7280;
-          line-height: 1.6;
-        }
+        footer p { font-size: 12px; color: #6b7280; line-height: 1.6; }
 
         /* SCROLLBAR */
         .preview-list::-webkit-scrollbar { width: 4px; }
@@ -540,7 +651,9 @@ export default function CookieSplitter() {
         @media (max-width: 480px) {
           .upload-icon { font-size: 32px; }
           .upload-title { font-size: 14px; }
-          .preview-item { font-size: 11px; }
+          .preview-item { font-size: 10px; }
+          .stats-grid { gap: 6px; }
+          .stat-card { padding: 10px 6px; }
         }
       `}</style>
     </>
