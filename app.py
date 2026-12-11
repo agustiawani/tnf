@@ -5,22 +5,21 @@ import urllib.parse
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, request, render_template, jsonify, send_file
 import requests
 from requests.exceptions import RequestException
 
 app = Flask(__name__)
 
 # --- Batas keamanan untuk upload ZIP ---
-MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024      # 10 MB ZIP
-MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024      # 5 MB per file di dalam ZIP
-MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB total setelah ekstrak (anti zip-bomb)
-MAX_FILES_IN_ZIP = 100                      # Maksimal 50 file per ZIP
-MAX_CONCURRENT_WORKERS = 3                 # Paralelisme terbatas agar tidak kena rate-limit
+MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024
+MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
+MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_FILES_IN_ZIP = 100
+MAX_CONCURRENT_WORKERS = 3  # Jangan terlalu tinggi agar tidak kena rate-limit Netflix
 
-# --- Konstanta dari logika nf-token-generator ---
+# --- Konstanta API Netflix (Mobile API) ---
 NFTOKEN_API_URL = "https://ios.prod.ftl.netflix.com/iosui/user/15.48"
-
 NFTOKEN_QUERY_PARAMS = {
     "appVersion": "15.48.1",
     "config": '{"gamesInTrailersEnabled":"false","isTrailersEvidenceEnabled":"false","cdsMyListSortEnabled":"true","kidsBillboardEnabled":"true","addHorizontalBoxArtToVideoSummariesEnabled":"false","skOverlayTestEnabled":"false","homeFeedTestTVMovieListsEnabled":"false","baselineOnIpadEnabled":"true","trailersVideoIdLoggingFixEnabled":"true","postPlayPreviewsEnabled":"false","bypassContextualAssetsEnabled":"false","roarEnabled":"false","useSeason1AltLabelEnabled":"false","disableCDSSearchPaginationSectionKinds":["searchVideoCarousel"],"cdsSearchHorizontalPaginationEnabled":"true","searchPreQueryGamesEnabled":"true","kidsMyListEnabled":"true","billboardEnabled":"true","useCDSGalleryEnabled":"true","contentWarningEnabled":"true","videosInPopularGamesEnabled":"true","avifFormatEnabled":"false","sharksEnabled":"true"}',
@@ -41,7 +40,6 @@ NFTOKEN_QUERY_PARAMS = {
     "progressive": "false",
     "responseFormat": "json",
 }
-
 NFTOKEN_BASE_HEADERS = {
     "User-Agent": "Argo/15.48.1 (iPhone; iOS 15.8.5; Scale/2.00)",
     "x-netflix.request.attempt": "1",
@@ -68,11 +66,19 @@ NFTOKEN_BASE_HEADERS = {
     "x-netflix.request.toplevel.uuid": "90AFE39F-ADF1-4D8A-B33E-528730990FE3",
     "x-netflix.request.client.timezoneid": "Asia/Jakarta",
 }
+
+# --- Konstanta Web Netflix (Untuk Verifikasi Ganda) ---
+WEB_CHECK_URL = "https://www.netflix.com/browse"
+WEB_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 # -------------------------------------------------
 
 
 def parse_cookie_content(content: str) -> dict:
-    """Mem-parsing konten cookie (JSON, Netscape, atau string mentah)."""
+    """Mem-parsing konten cookie (JSON array, Netscape, atau string mentah)."""
     content = content.strip()
     cookies = {}
 
@@ -110,74 +116,108 @@ def parse_cookie_content(content: str) -> dict:
     return cookies
 
 
-def fetch_nftoken_from_cookies(cookies: dict) -> str | None:
-    """Mengambil NFToken dari API Netflix."""
+def check_cookie_validity(cookies: dict) -> bool:
+    """
+    Verifikasi Ganda:
+    1. Cek apakah API Mobile bisa generate NFToken.
+    2. Cek apakah cookie bisa mengakses halaman /browse di Web tanpa redirect ke login.
+    """
     netflix_id = cookies.get("NetflixId")
-    if not netflix_id:
-        return None
+    secure_netflix_id = cookies.get("SecureNetflixId")
+    
+    if not netflix_id or not secure_netflix_id:
+        return False
 
-    session = requests.Session()
-    session.cookies.set("NetflixId", urllib.parse.unquote(netflix_id), domain=".netflix.com")
-    session.headers.update(NFTOKEN_BASE_HEADERS)
+    # ==========================================
+    # LANGKAH 1: Verifikasi API Mobile (NFToken)
+    # ==========================================
+    session_mobile = requests.Session()
+    session_mobile.cookies.set("NetflixId", urllib.parse.unquote(netflix_id), domain=".netflix.com")
+    session_mobile.cookies.set("SecureNetflixId", urllib.parse.unquote(secure_netflix_id), domain=".netflix.com")
+    session_mobile.headers.update(NFTOKEN_BASE_HEADERS)
 
     try:
-        response = session.get(
+        response = session_mobile.get(
             NFTOKEN_API_URL,
             params=NFTOKEN_QUERY_PARAMS,
-            timeout=15,
+            timeout=10,
             verify=False,
         )
-        if response.status_code == 200:
-            data = response.json()
-            token = (
-                (data.get("value") or {})
-                .get("account", {})
-                .get("token", {})
-                .get("default", {})
-                .get("token")
-            )
-            return token
-    except (RequestException, json.JSONDecodeError, KeyError) as e:
-        print(f"[ERROR] fetch_nftoken: {e}")
+        if response.status_code != 200:
+            return False
+        data = response.json()
+        token = (
+            (data.get("value") or {})
+            .get("account", {})
+            .get("token", {})
+            .get("default", {})
+            .get("token")
+        )
+        if not token:
+            return False
+    except (RequestException, json.JSONDecodeError, KeyError):
+        return False
     finally:
-        session.close()
+        session_mobile.close()
 
-    return None
+    # ==========================================
+    # LANGKAH 2: Verifikasi Web (Login Session)
+    # ==========================================
+    session_web = requests.Session()
+    # Masukkan semua cookie yang ada ke session web
+    for k, v in cookies.items():
+        session_web.cookies.set(k, urllib.parse.unquote(v), domain=".netflix.com")
+    session_web.headers.update(WEB_HEADERS)
+
+    try:
+        # Akses halaman browse. Jika cookie mati, Netflix akan me-redirect ke /login
+        web_resp = session_web.get(WEB_CHECK_URL, timeout=10, allow_redirects=True)
+        
+        # Jika URL akhir mengandung "/login", berarti sesi web sudah mati
+        if "login" in web_resp.url.lower():
+            return False
+            
+        # Jika berhasil load halaman dan bukan login, cookie valid
+        if web_resp.status_code == 200:
+            return True
+            
+    except RequestException:
+        return False
+    finally:
+        session_web.close()
+
+    return False
 
 
 def process_cookie_content(content: str, filename: str) -> dict:
     """
-    Memproses satu konten cookie dan mengembalikan dict hasil.
-    Digunakan baik untuk upload tunggal maupun isi file ZIP.
+    Memproses satu konten cookie dan mengembalikan status validasi.
+    Jika valid, mengembalikan string "name1=value1;name2=value2".
     """
     try:
         cookies = parse_cookie_content(content)
         if not cookies:
-            return {"filename": filename, "error": "Tidak ada cookie valid ditemukan."}
+            return {"filename": filename, "valid": False, "error": "Tidak ada cookie valid."}
+        
+        if "NetflixId" not in cookies or "SecureNetflixId" not in cookies:
+            return {"filename": filename, "valid": False, "error": "Cookie NetflixId/SecureNetflixId tidak lengkap."}
 
-        if "NetflixId" not in cookies:
-            return {"filename": filename, "error": "Cookie 'NetflixId' tidak ditemukan."}
-
-        nftoken = fetch_nftoken_from_cookies(cookies)
-        if nftoken:
-            return {
-                "filename": filename,
-                "nftoken_link": f"https://www.netflix.com/?nftoken={nftoken}",
-            }
-        return {
-            "filename": filename,
-            "error": "Gagal mendapatkan NFToken (cookie mungkin kedaluwarsa/tidak valid).",
-        }
+        # Jalankan pengecekan ganda
+        is_valid = check_cookie_validity(cookies)
+        
+        if is_valid:
+            # Ubah dictionary cookie menjadi format string dipisahkan titik koma
+            cookie_string = ";".join(f"{k}={v}" for k, v in cookies.items())
+            return {"filename": filename, "valid": True, "cookie_string": cookie_string}
+        else:
+            return {"filename": filename, "valid": False, "error": "Cookie mati / Gagal verifikasi."}
+            
     except Exception as e:
-        return {"filename": filename, "error": f"Kesalahan internal: {str(e)}"}
+        return {"filename": filename, "valid": False, "error": f"Error: {str(e)}"}
 
 
 def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
-    """
-    Mengekstrak file .txt/.json dari ZIP dalam memori.
-    Mengembalikan list of (filename, content_string).
-    Melempar ValueError jika ada pelanggaran batas keamanan.
-    """
+    """Ekstrak file .txt/.json dari ZIP."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile:
@@ -190,7 +230,6 @@ def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            # Skip file sistem/meta
             normalized = info.filename.replace("\\", "/")
             base = os.path.basename(normalized)
             if not base or base.startswith(".") or normalized.startswith("__MACOSX/"):
@@ -198,38 +237,29 @@ def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
             if not base.lower().endswith((".txt", ".json")):
                 continue
 
-            # Cek per-file
             if info.file_size > MAX_FILE_SIZE_BYTES:
-                continue  # skip file terlalu besar
+                continue
 
             total_uncompressed += info.file_size
             if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
-                raise ValueError(
-                    f"Total ukuran file di dalam ZIP melebihi batas "
-                    f"{MAX_TOTAL_UNCOMPRESSED_BYTES // (1024*1024)} MB."
-                )
+                raise ValueError(f"Total ukuran file melebihi batas {MAX_TOTAL_UNCOMPRESSED_BYTES // (1024*1024)} MB.")
 
             candidates.append(info)
 
         if not candidates:
-            raise ValueError("Tidak ada file .txt atau .json yang ditemukan di dalam ZIP.")
+            raise ValueError("Tidak ada file .txt atau .json di dalam ZIP.")
 
         if len(candidates) > MAX_FILES_IN_ZIP:
-            raise ValueError(
-                f"Jumlah file di dalam ZIP ({len(candidates)}) melebihi batas "
-                f"maksimal {MAX_FILES_IN_ZIP} file."
-            )
+            raise ValueError(f"Jumlah file ({len(candidates)}) melebihi batas maksimal {MAX_FILES_IN_ZIP}.")
 
-        # Baca isi semua file
         extracted = []
         for info in candidates:
             try:
                 raw = zf.read(info.filename)
                 text = raw.decode("utf-8", errors="ignore")
-                # Gunakan nama file lengkap di ZIP agar terlihat asalnya
                 extracted.append((info.filename, text))
-            except Exception as e:
-                extracted.append((info.filename, ""))  # akan jadi error di proses
+            except Exception:
+                extracted.append((info.filename, ""))
 
         return extracted
 
@@ -251,19 +281,16 @@ def index():
         # ============ MODE ZIP ============
         if filename_lower.endswith(".zip"):
             zip_bytes = file.read()
-
             if len(zip_bytes) > MAX_ZIP_SIZE_BYTES:
-                return jsonify({
-                    "error": f"File ZIP terlalu besar (maksimal {MAX_ZIP_SIZE_BYTES // (1024*1024)} MB)."
-                }), 400
+                return jsonify({"error": f"File ZIP terlalu besar (maks {MAX_ZIP_SIZE_BYTES // (1024*1024)} MB)."}), 400
 
             try:
                 tasks = extract_cookie_files_from_zip(zip_bytes)
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
 
-            # Proses paralel dengan worker terbatas
             results = []
+            # Proses paralel
             with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
                 future_map = {
                     executor.submit(process_cookie_content, content, fname): fname
@@ -272,16 +299,34 @@ def index():
                 for future in as_completed(future_map):
                     results.append(future.result())
 
-            # Urutkan sesuai nama file agar konsisten
             results.sort(key=lambda r: r["filename"])
 
-            success_count = sum(1 for r in results if "nftoken_link" in r)
+            # Kumpulkan yang valid menjadi list of strings
+            valid_cookie_strings = []
+            for r in results:
+                if r["valid"] and "cookie_string" in r:
+                    valid_cookie_strings.append(r["cookie_string"])
+
+            # Simpan ke /tmp untuk diunduh
+            tmp_path = "/tmp/valid_cookies.json"
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    # Format yang diminta: Array of strings
+                    json.dump(valid_cookie_strings, f, indent=2, ensure_ascii=False)
+                download_available = True
+            except Exception as e:
+                download_available = False
+                print(f"Gagal menyimpan file sementara: {e}")
+
+            success_count = len(valid_cookie_strings)
             return jsonify({
                 "mode": "zip",
                 "total": len(results),
                 "success": success_count,
                 "failed": len(results) - success_count,
                 "results": results,
+                "download_available": download_available,
+                "download_url": "/download-cookies" if download_available else None,
             })
 
         # ============ MODE FILE TUNGGAL ============
@@ -289,14 +334,21 @@ def index():
             content = file.read().decode("utf-8", errors="ignore")
             result = process_cookie_content(content, file.filename)
 
-            if "error" in result:
-                return jsonify({"error": result["error"]}), 400
+            if not result["valid"]:
+                return jsonify({"error": result.get("error", "Cookie tidak valid.")}), 400
 
-            return jsonify({"nftoken_link": result["nftoken_link"]})
+            return jsonify({"valid": True, "message": "Cookie valid, bisa generate NFToken & login Web."})
         except Exception as e:
             return jsonify({"error": f"Terjadi kesalahan internal: {str(e)}"}), 500
 
     return render_template("index.html")
 
 
-# Vercel akan otomatis mendeteksi variabel 'app' sebagai entrypoint WSGI.
+@app.route("/download-cookies")
+def download_cookies():
+    tmp_path = "/tmp/valid_cookies.json"
+    if not os.path.exists(tmp_path):
+        return jsonify({"error": "File tidak ditemukan. Silakan proses ulang."}), 404
+    return send_file(tmp_path, as_attachment=True, download_name="cookies.json", mimetype="application/json")
+
+# Untuk Vercel, tidak perlu app.run()
