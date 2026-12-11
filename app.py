@@ -116,17 +116,18 @@ def parse_cookie_content(content: str) -> dict:
     return cookies
 
 
-def check_cookie_validity(cookies: dict) -> bool:
+def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     """
     Verifikasi Ganda:
-    1. Cek apakah API Mobile bisa generate NFToken.
-    2. Cek apakah cookie bisa mengakses halaman /browse di Web tanpa redirect ke login.
+    1. Cek API Mobile (NFToken).
+    2. Cek Web (Membaca HTML untuk mendeteksi Login, Hold Pay, atau Suspend).
+    Mengembalikan (Status, Alasan).
     """
     netflix_id = cookies.get("NetflixId")
     secure_netflix_id = cookies.get("SecureNetflixId")
     
     if not netflix_id or not secure_netflix_id:
-        return False
+        return False, "Cookie tidak lengkap"
 
     # ==========================================
     # LANGKAH 1: Verifikasi API Mobile (NFToken)
@@ -144,7 +145,7 @@ def check_cookie_validity(cookies: dict) -> bool:
             verify=False,
         )
         if response.status_code != 200:
-            return False
+            return False, "Gagal API (HTTP Error)"
         data = response.json()
         token = (
             (data.get("value") or {})
@@ -154,39 +155,58 @@ def check_cookie_validity(cookies: dict) -> bool:
             .get("token")
         )
         if not token:
-            return False
+            return False, "Gagal generate token (Cookie mati)"
     except (RequestException, json.JSONDecodeError, KeyError):
-        return False
+        return False, "Gagal API (Request Error)"
     finally:
         session_mobile.close()
 
     # ==========================================
-    # LANGKAH 2: Verifikasi Web (Login Session)
+    # LANGKAH 2: Verifikasi Web & Deteksi Hold Pay
     # ==========================================
     session_web = requests.Session()
-    # Masukkan semua cookie yang ada ke session web
     for k, v in cookies.items():
         session_web.cookies.set(k, urllib.parse.unquote(v), domain=".netflix.com")
     session_web.headers.update(WEB_HEADERS)
 
     try:
-        # Akses halaman browse. Jika cookie mati, Netflix akan me-redirect ke /login
         web_resp = session_web.get(WEB_CHECK_URL, timeout=10, allow_redirects=True)
         
-        # Jika URL akhir mengandung "/login", berarti sesi web sudah mati
+        # Cek 1: Jika redirect ke login
         if "login" in web_resp.url.lower():
-            return False
+            return False, "Cookie mati (Redirect ke Login)"
             
-        # Jika berhasil load halaman dan bukan login, cookie valid
+        # Cek 2: Deteksi Hold Pay dari HTML
+        html_lower = web_resp.text.lower()
+        
+        # Daftar kata kunci peringatan tagihan Netflix
+        hold_keywords = [
+            "update your payment information",
+            "unable to process your last payment",
+            "perbarui informasi pembayaran",
+            "add a payment method",
+            "your account is on hold",
+            "akun anda ditangguhkan"
+        ]
+        
+        for keyword in hold_keywords:
+            if keyword in html_lower:
+                return False, "Hold Pay (Tagihan belum dibayar)"
+
+        # Cek 3: Jika redirect ke halaman billing/account (indikasi diblokir)
+        if "billing" in web_resp.url.lower() or "yourAccount" in web_resp.url.lower():
+             return False, "Hold Pay / Suspend"
+             
+        # Jika lolos semua pengecekan dan status 200
         if web_resp.status_code == 200:
-            return True
+            return True, "Valid"
             
     except RequestException:
-        return False
+        return False, "Gagal cek Web"
     finally:
         session_web.close()
 
-    return False
+    return False, "Tidak diketahui"
 
 
 def process_cookie_content(content: str, filename: str) -> dict:
@@ -203,14 +223,14 @@ def process_cookie_content(content: str, filename: str) -> dict:
             return {"filename": filename, "valid": False, "error": "Cookie NetflixId/SecureNetflixId tidak lengkap."}
 
         # Jalankan pengecekan ganda
-        is_valid = check_cookie_validity(cookies)
+        is_valid, reason = check_cookie_validity(cookies)
         
         if is_valid:
             # Ubah dictionary cookie menjadi format string dipisahkan titik koma
             cookie_string = ";".join(f"{k}={v}" for k, v in cookies.items())
-            return {"filename": filename, "valid": True, "cookie_string": cookie_string}
+            return {"filename": filename, "valid": True, "cookie_string": cookie_string, "status": reason}
         else:
-            return {"filename": filename, "valid": False, "error": "Cookie mati / Gagal verifikasi."}
+            return {"filename": filename, "valid": False, "error": reason}
             
     except Exception as e:
         return {"filename": filename, "valid": False, "error": f"Error: {str(e)}"}
