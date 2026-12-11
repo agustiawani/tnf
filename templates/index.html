@@ -3,130 +3,48 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Netflix NFToken Generator</title>
+    <title>Netflix Cookie Validator & Combiner</title>
     <style>
-        body {
-            font-family: system-ui, -apple-system, sans-serif;
-            max-width: 900px;
-            margin: 2rem auto;
-            padding: 0 1rem;
-            background-color: #f9fafb;
-            color: #111827;
-        }
-        .container {
-            background: white;
-            border: 1px solid #e5e7eb;
-            padding: 2rem;
-            border-radius: 0.75rem;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        }
-        h1 {
-            font-size: 1.5rem;
-            margin-top: 0;
-            color: #e50914;
-        }
+        body { font-family: system-ui, -apple-system, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #f9fafb; color: #111827; }
+        .container { background: white; border: 1px solid #e5e7eb; padding: 2rem; border-radius: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        h1 { font-size: 1.5rem; margin-top: 0; color: #e50914; }
         p { color: #4b5563; line-height: 1.5; }
-        code { background:#f3f4f6; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.9em; }
+        code { background: #f3f4f6; padding: 0.1rem 0.35rem; border-radius: 4px; }
         .form-group { margin-bottom: 1.5rem; }
-        input[type="file"] {
-            display: block;
-            width: 100%;
-            padding: 0.5rem;
-            border: 1px dashed #d1d5db;
-            border-radius: 0.375rem;
-            background-color: #f9fafb;
-            cursor: pointer;
-        }
-        button {
-            background-color: #e50914;
-            color: white;
-            border: none;
-            padding: 0.75rem 1.5rem;
-            font-size: 1rem;
-            font-weight: 600;
-            cursor: pointer;
-            border-radius: 0.375rem;
-        }
-        button:hover { background-color: #b91c1c; }
-        button:disabled { background-color: #9ca3af; cursor: not-allowed; }
-        .spinner {
-            display: none;
-            margin-top: 1rem;
-            color: #6b7280;
-            font-style: italic;
-        }
+        input[type="file"] { display: block; width: 100%; padding: 0.5rem; border: 1px dashed #d1d5db; border-radius: 0.375rem; background: #f9fafb; cursor: pointer; }
+        button { background: #e50914; color: white; border: none; padding: 0.75rem 1.5rem; font-size: 1rem; font-weight: 600; cursor: pointer; border-radius: 0.375rem; }
+        button:hover { background: #b91c1c; }
+        button:disabled { background: #9ca3af; cursor: not-allowed; }
+        .spinner { display: none; margin-top: 1rem; color: #6b7280; font-style: italic; }
         #result { margin-top: 1.5rem; }
-        .summary {
-            padding: 0.75rem 1rem;
-            border-radius: 0.375rem;
-            margin-bottom: 1rem;
-            font-size: 0.95rem;
-        }
-        .summary.success {
-            background: #ecfdf5;
-            border: 1px solid #a7f3d0;
-            color: #065f46;
-        }
-        .summary.error {
-            background: #fef2f2;
-            border: 1px solid #fecaca;
-            color: #991b1b;
-        }
-        .result-single {
-            padding: 1rem;
-            background: #ecfdf5;
-            border: 1px solid #a7f3d0;
-            border-radius: 0.375rem;
-            word-break: break-all;
-        }
-        .result-single a { color: #2563eb; font-weight: 500; }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 0.9rem;
-        }
-        th, td {
-            border: 1px solid #e5e7eb;
-            padding: 0.6rem 0.75rem;
-            text-align: left;
-            vertical-align: top;
-        }
-        th {
-            background: #f9fafb;
-            font-weight: 600;
-        }
-        td.link { word-break: break-all; }
-        td.link a { color: #2563eb; }
+        .summary { padding: 0.75rem 1rem; border-radius: 0.375rem; margin-bottom: 1rem; }
+        .summary.success { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
+        .summary.error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+        th, td { border: 1px solid #e5e7eb; padding: 0.6rem 0.75rem; text-align: left; vertical-align: top; }
+        th { background: #f9fafb; font-weight: 600; }
         tr.row-error td { background: #fef2f2; color: #991b1b; }
         tr.row-success td { background: #f0fdf4; }
-        .badge {
-            display: inline-block;
-            padding: 0.15rem 0.5rem;
-            border-radius: 999px;
-            font-size: 0.75rem;
-            font-weight: 600;
-        }
+        .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
         .badge.ok { background: #d1fae5; color: #065f46; }
         .badge.fail { background: #fee2e2; color: #991b1b; }
+        .download-btn { display: inline-block; margin-top: 1rem; padding: 0.75rem 1.5rem; background: #2563eb; color: white; text-decoration: none; border-radius: 0.375rem; font-weight: 600; margin-bottom: 1rem; }
+        .download-btn:hover { background: #1d4ed8; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>Netflix NFToken Generator</h1>
-        <p>
-            Unggah <strong>satu file cookie</strong> (<code>.txt</code>/<code>.json</code>) atau
-            <strong>file ZIP</strong> yang berisi beberapa file <code>cookie.txt</code>.
-            Setiap file di dalam ZIP akan diproses dan hasilnya ditampilkan di tabel.
-        </p>
+        <h1>Netflix Cookie Validator (Strict)</h1>
+        <p>Unggah file <strong>ZIP</strong> berisi banyak file cookie. Sistem akan mengecek apakah cookie benar-benar bisa login ke Web Netflix, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
 
         <form id="upload-form" enctype="multipart/form-data">
             <div class="form-group">
                 <input type="file" name="cookie_file" accept=".json,.txt,.zip" required>
             </div>
-            <button type="submit" id="submit-btn">Generate NFToken</button>
+            <button type="submit" id="submit-btn">Validasi & Gabungkan</button>
         </form>
 
-        <div id="spinner" class="spinner">Memproses… mohon tunggu.</div>
+        <div id="spinner" class="spinner">Memeriksa cookie (API + Web)… mohon tunggu. Proses ini mungkin memakan waktu.</div>
         <div id="result"></div>
     </div>
 
@@ -157,18 +75,12 @@
                     return;
                 }
 
-                // Mode ZIP: ada array `results`
                 if (data.mode === 'zip' && Array.isArray(data.results)) {
                     renderZipResult(data);
-                } else if (data.nftoken_link) {
-                    // Mode single file
-                    resultDiv.innerHTML = `
-                        <div class="result-single">
-                            <strong>Link NFToken:</strong><br>
-                            <a href="${escapeAttr(data.nftoken_link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(data.nftoken_link)}</a>
-                        </div>`;
+                } else if (data.valid) {
+                    resultDiv.innerHTML = `<div class="summary success">✅ Cookie valid (Lolos cek API & Web).</div>`;
                 } else {
-                    resultDiv.innerHTML = `<div class="summary error">Respons tidak dikenali.</div>`;
+                    resultDiv.innerHTML = `<div class="summary error">Cookie tidak valid.</div>`;
                 }
             } catch (err) {
                 resultDiv.innerHTML = `<div class="summary error">Error jaringan/server: ${escapeHtml(err.message)}</div>`;
@@ -180,43 +92,39 @@
 
         function renderZipResult(data) {
             const rows = data.results.map(r => {
-                const isOk = !!r.nftoken_link;
+                const isOk = r.valid === true;
                 const filename = escapeHtml(r.filename);
                 const content = isOk
-                    ? `<a href="${escapeAttr(r.nftoken_link)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.nftoken_link)}</a>`
-                    : `<em>${escapeHtml(r.error || 'Gagal')}</em>`;
-                const badge = isOk
-                    ? `<span class="badge ok">OK</span>`
-                    : `<span class="badge fail">FAIL</span>`;
+                    ? `<span class="badge ok">VALID</span>`
+                    : `<span class="badge fail">MATI / INVALID</span> — <em>${escapeHtml(r.error || 'Gagal')}</em>`;
                 return `<tr class="${isOk ? 'row-success' : 'row-error'}">
                     <td>${filename}</td>
-                    <td>${badge}</td>
-                    <td class="link">${content}</td>
+                    <td>${content}</td>
                 </tr>`;
             }).join('');
+
+            let downloadHtml = '';
+            if (data.download_available && data.download_url) {
+                downloadHtml = `<a class="download-btn" href="${escapeAttr(data.download_url)}" download>⬇ Download cookies.json (${data.success} Akun Valid)</a>`;
+            }
 
             resultDiv.innerHTML = `
                 <div class="summary ${data.failed === 0 ? 'success' : 'error'}">
                     Total: <strong>${data.total}</strong> file &middot;
-                    Berhasil: <strong>${data.success}</strong> &middot;
-                    Gagal: <strong>${data.failed}</strong>
+                    Valid: <strong>${data.success}</strong> &middot;
+                    Mati: <strong>${data.failed}</strong>
                 </div>
+                ${downloadHtml}
                 <table>
-                    <thead>
-                        <tr><th>Nama File</th><th>Status</th><th>Link / Error</th></tr>
-                    </thead>
+                    <thead><tr><th>Nama File</th><th>Status Validasi</th></tr></thead>
                     <tbody>${rows}</tbody>
                 </table>`;
         }
 
         function escapeHtml(str) {
-            return String(str ?? '').replace(/[&<>"']/g, c => ({
-                '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-            }[c]));
+            return String(str ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
         }
-        function escapeAttr(str) {
-            return escapeHtml(str);
-        }
+        function escapeAttr(str) { return escapeHtml(str); }
     </script>
 </body>
 </html>
