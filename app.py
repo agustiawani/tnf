@@ -15,7 +15,7 @@ app = Flask(__name__)
 MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024      # 10 MB ZIP
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024      # 5 MB per file di dalam ZIP
 MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB total setelah ekstrak (anti zip-bomb)
-MAX_FILES_IN_ZIP = 50                      # Maksimal 50 file per ZIP
+MAX_FILES_IN_ZIP = 100                      # Maksimal 50 file per ZIP
 MAX_CONCURRENT_WORKERS = 3                 # Paralelisme terbatas agar tidak kena rate-limit
 
 # --- Konstanta dari logika nf-token-generator ---
