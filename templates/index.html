@@ -28,6 +28,7 @@
         .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
         .badge.ok { background: #d1fae5; color: #065f46; }
         .badge.fail { background: #fee2e2; color: #991b1b; }
+        .badge.hold { background: #fef08a; color: #854d0e; }
         .download-btn { display: inline-block; margin-top: 1rem; padding: 0.75rem 1.5rem; background: #2563eb; color: white; text-decoration: none; border-radius: 0.375rem; font-weight: 600; margin-bottom: 1rem; }
         .download-btn:hover { background: #1d4ed8; }
     </style>
@@ -35,7 +36,7 @@
 <body>
     <div class="container">
         <h1>Netflix Cookie Validator (Strict)</h1>
-        <p>Unggah file <strong>ZIP</strong> berisi banyak file cookie. Sistem akan mengecek apakah cookie benar-benar bisa login ke Web Netflix, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
+        <p>Unggah file <strong>ZIP</strong> berisi banyak file cookie. Sistem akan mengecek API, Login Web, dan mendeteksi <em>Hold Pay</em>, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
 
         <form id="upload-form" enctype="multipart/form-data">
             <div class="form-group">
@@ -44,7 +45,7 @@
             <button type="submit" id="submit-btn">Validasi & Gabungkan</button>
         </form>
 
-        <div id="spinner" class="spinner">Memeriksa cookie (API + Web)… mohon tunggu. Proses ini mungkin memakan waktu.</div>
+        <div id="spinner" class="spinner">Memeriksa cookie (API + Web + Hold Pay)… mohon tunggu. Proses ini mungkin memakan waktu.</div>
         <div id="result"></div>
     </div>
 
@@ -78,7 +79,7 @@
                 if (data.mode === 'zip' && Array.isArray(data.results)) {
                     renderZipResult(data);
                 } else if (data.valid) {
-                    resultDiv.innerHTML = `<div class="summary success">✅ Cookie valid (Lolos cek API & Web).</div>`;
+                    resultDiv.innerHTML = `<div class="summary success">✅ Cookie valid (Lolos cek API, Web, & Bebas Hold Pay).</div>`;
                 } else {
                     resultDiv.innerHTML = `<div class="summary error">Cookie tidak valid.</div>`;
                 }
@@ -94,12 +95,22 @@
             const rows = data.results.map(r => {
                 const isOk = r.valid === true;
                 const filename = escapeHtml(r.filename);
-                const content = isOk
-                    ? `<span class="badge ok">VALID</span>`
-                    : `<span class="badge fail">MATI / INVALID</span> — <em>${escapeHtml(r.error || 'Gagal')}</em>`;
+                
+                let badge = '';
+                if (isOk) {
+                    badge = `<span class="badge ok">VALID</span>`;
+                } else {
+                    // Beri warna berbeda jika Hold Pay
+                    if (r.error.includes("Hold Pay")) {
+                        badge = `<span class="badge hold">HOLD PAY</span> — <em>${escapeHtml(r.error)}</em>`;
+                    } else {
+                        badge = `<span class="badge fail">MATI</span> — <em>${escapeHtml(r.error)}</em>`;
+                    }
+                }
+
                 return `<tr class="${isOk ? 'row-success' : 'row-error'}">
                     <td>${filename}</td>
-                    <td>${content}</td>
+                    <td>${badge}</td>
                 </tr>`;
             }).join('');
 
@@ -112,7 +123,7 @@
                 <div class="summary ${data.failed === 0 ? 'success' : 'error'}">
                     Total: <strong>${data.total}</strong> file &middot;
                     Valid: <strong>${data.success}</strong> &middot;
-                    Mati: <strong>${data.failed}</strong>
+                    Gagal/Dead/Hold: <strong>${data.failed}</strong>
                 </div>
                 ${downloadHtml}
                 <table>
