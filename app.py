@@ -121,7 +121,7 @@ def parse_cookie_content(content: str) -> dict:
 
     return cookies
 
-def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
+ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     """
     Verifikasi Ganda:
     1. Cek API Mobile (NFToken).
@@ -134,12 +134,26 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     if not netflix_id or not secure_netflix_id:
         return False, "Cookie tidak lengkap"
 
+    # --- FUNGSI BANTUAN BARU ---
+    def safe_str(s):
+        """Memastikan string hanya berisi karakter yang aman untuk HTTP (latin-1)."""
+        if not isinstance(s, str):
+            s = str(s)
+        # Abaikan karakter aneh yang tidak bisa dibaca latin-1 (seperti ’)
+        return s.encode('latin-1', 'ignore').decode('latin-1')
+    # ---------------------------
+
     # ==========================================
     # LANGKAH 1: Verifikasi API Mobile (NFToken)
     # ==========================================
     session_mobile = requests.Session()
-    session_mobile.cookies.set("NetflixId", urllib.parse.unquote(netflix_id), domain=".netflix.com")
-    session_mobile.cookies.set("SecureNetflixId", urllib.parse.unquote(secure_netflix_id), domain=".netflix.com")
+    
+    # Bersihkan nilai cookie sebelum dimasukkan ke session
+    safe_nid = safe_str(urllib.parse.unquote(netflix_id))
+    safe_snid = safe_str(urllib.parse.unquote(secure_netflix_id))
+    
+    session_mobile.cookies.set("NetflixId", safe_nid, domain=".netflix.com")
+    session_mobile.cookies.set("SecureNetflixId", safe_snid, domain=".netflix.com")
     session_mobile.headers.update(NFTOKEN_BASE_HEADERS)
 
     try:
@@ -171,7 +185,10 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     # ==========================================
     session_web = requests.Session()
     for k, v in cookies.items():
-        session_web.cookies.set(k, urllib.parse.unquote(v), domain=".netflix.com")
+        # Bersihkan setiap cookie yang akan dimasukkan ke Web Session
+        safe_v = safe_str(urllib.parse.unquote(v))
+        session_web.cookies.set(k, safe_v, domain=".netflix.com")
+        
     session_web.headers.update(WEB_HEADERS)
 
     try:
@@ -212,7 +229,6 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
         session_web.close()
 
     return False, "Tidak diketahui"
-
 
 def process_cookie_content(content: str, filename: str) -> dict:
     """
