@@ -78,11 +78,17 @@ WEB_HEADERS = {
 
 
 def parse_cookie_content(content: str) -> dict:
-    """Mem-parsing konten cookie (JSON array, Netscape, atau string mentah)."""
+    """Mem-parsing konten cookie dan membersihkan karakter aneh (non-ASCII)."""
     content = content.strip()
     cookies = {}
 
-    # 1. JSON (array objek dari EditThisCookie, dll.)
+    def clean_text(text):
+        # Hapus karakter aneh (seperti kutip miring) yang bikin error latin-1
+        if not isinstance(text, str):
+            return text
+        return text.encode("ascii", "ignore").decode("ascii")
+
+    # 1. JSON (array objek)
     try:
         data = json.loads(content)
         if isinstance(data, list):
@@ -90,20 +96,20 @@ def parse_cookie_content(content: str) -> dict:
                 name = cookie.get("name")
                 value = cookie.get("value")
                 if name and value is not None:
-                    cookies[name] = value
+                    cookies[clean_text(name)] = clean_text(value)
             if cookies:
                 return cookies
     except json.JSONDecodeError:
         pass
 
-    # 2. Netscape (tab-separated)
+    # 2. Netscape
     for line in content.splitlines():
         line = line.strip()
         if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
             continue
         parts = line.split("\t")
         if len(parts) >= 7:
-            cookies[parts[5]] = parts[6]
+            cookies[clean_text(parts[5])] = clean_text(parts[6])
     if cookies:
         return cookies
 
@@ -111,10 +117,9 @@ def parse_cookie_content(content: str) -> dict:
     for pair in content.split(";"):
         if "=" in pair:
             key, value = pair.split("=", 1)
-            cookies[key.strip()] = value.strip()
+            cookies[clean_text(key.strip())] = clean_text(value.strip())
 
     return cookies
-
 
 def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     """
