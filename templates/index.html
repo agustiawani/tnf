@@ -36,16 +36,16 @@
 <body>
     <div class="container">
         <h1>Netflix Cookie Validator (Strict)</h1>
-        <p>Unggah file <strong>ZIP</strong> berisi banyak file cookie. Sistem akan mengecek API, Login Web, dan mendeteksi <em>Hold Pay</em>, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
+        <p>Unggah file <strong>.zip</strong>, <strong>.json</strong> (array of strings), atau <strong>.txt</strong> (single cookie). Sistem akan mengecek API, Login Web, dan mendeteksi <em>Hold Pay</em>, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
 
         <form id="upload-form" enctype="multipart/form-data">
             <div class="form-group">
-                <input type="file" name="cookie_file" accept=".json,.txt,.zip" required>
+                <input type="file" name="cookie_file" accept=".zip,.json,.txt" required>
             </div>
             <button type="submit" id="submit-btn">Validasi & Gabungkan</button>
         </form>
 
-        <div id="spinner" class="spinner">Memeriksa cookie (API + Web + Hold Pay)… mohon tunggu. Proses ini mungkin memakan waktu.</div>
+        <div id="spinner" class="spinner">Memeriksa cookie (API + Web + Hold Pay)… mohon tunggu.</div>
         <div id="result"></div>
     </div>
 
@@ -76,8 +76,8 @@
                     return;
                 }
 
-                if (data.mode === 'zip' && Array.isArray(data.results)) {
-                    renderZipResult(data);
+                if (data.results && Array.isArray(data.results)) {
+                    renderResults(data);
                 } else if (data.valid) {
                     resultDiv.innerHTML = `<div class="summary success">✅ Cookie valid (Lolos cek API, Web, & Bebas Hold Pay).</div>`;
                 } else {
@@ -91,7 +91,7 @@
             }
         });
 
-        function renderZipResult(data) {
+        function renderResults(data) {
             const rows = data.results.map(r => {
                 const isOk = r.valid === true;
                 const filename = escapeHtml(r.filename);
@@ -100,11 +100,10 @@
                 if (isOk) {
                     badge = `<span class="badge ok">VALID</span>`;
                 } else {
-                    // Beri warna berbeda jika Hold Pay
-                    if (r.error.includes("Hold Pay")) {
+                    if (r.error && r.error.includes("Hold Pay")) {
                         badge = `<span class="badge hold">HOLD PAY</span> — <em>${escapeHtml(r.error)}</em>`;
                     } else {
-                        badge = `<span class="badge fail">MATI</span> — <em>${escapeHtml(r.error)}</em>`;
+                        badge = `<span class="badge fail">MATI</span> — <em>${escapeHtml(r.error || 'Gagal')}</em>`;
                     }
                 }
 
