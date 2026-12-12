@@ -11,14 +11,14 @@ from requests.exceptions import RequestException
 
 app = Flask(__name__)
 
-# --- Batas keamanan untuk upload ZIP ---
+# --- Batas keamanan ---
 MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_FILES_IN_ZIP = 100
 MAX_CONCURRENT_WORKERS = 3
 
-# --- Konstanta API Netflix (Mobile API) ---
+# --- Konstanta API Netflix ---
 NFTOKEN_API_URL = "https://ios.prod.ftl.netflix.com/iosui/user/15.48"
 NFTOKEN_QUERY_PARAMS = {
     "appVersion": "15.48.1",
@@ -68,18 +68,17 @@ NFTOKEN_BASE_HEADERS = {
     "x-netflix.request.client.timezoneid": "Asia/Jakarta",
 }
 
-# --- Konstanta Web Netflix (Untuk Verifikasi Ganda) ---
+# --- Konstanta Web Netflix ---
 WEB_CHECK_URL = "https://www.netflix.com/browse"
 WEB_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
-# -------------------------------------------------
 
 
 def parse_cookie_content(content: str) -> dict:
-    """Mem-parsing konten cookie dan membersihkan karakter aneh (non-ASCII)."""
+    """Mem-parsing konten cookie (JSON array, Netscape, atau string mentah)."""
     content = content.strip()
     cookies = {}
 
@@ -135,7 +134,7 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
             s = str(s)
         return s.encode('latin-1', 'ignore').decode('latin-1')
 
-    # LANGKAH 1: Verifikasi API Mobile (NFToken)
+    # LANGKAH 1: Verifikasi API Mobile
     session_mobile = requests.Session()
     safe_nid = safe_str(urllib.parse.unquote(netflix_id))
     safe_snid = safe_str(urllib.parse.unquote(secure_netflix_id))
@@ -189,7 +188,7 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
             "perbarui informasi pembayaran",
             "add a payment method",
             "your account is on hold",
-            "akun anda ditangguhkan"
+            "akun anda ditangguhkan",
         ]
         
         for keyword in hold_keywords:
@@ -280,6 +279,29 @@ def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
         return extracted
 
 
+def parse_cookies_json_array(content: str) -> list[tuple[str, str]]:
+    """Mem-parsing file cookies.json (array of strings) menjadi list (filename, cookie_string)."""
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        raise ValueError("File JSON tidak valid.")
+    
+    if not isinstance(data, list):
+        raise ValueError("Format cookies.json harus berupa array of strings.")
+    
+    extracted = []
+    for idx, item in enumerate(data):
+        if not isinstance(item, str):
+            continue  # lewati jika bukan string
+        fname = f"cookie_{idx + 1}.txt"
+        extracted.append((fname, item))
+    
+    if not extracted:
+        raise ValueError("Tidak ada cookie string valid di dalam array JSON.")
+    
+    return extracted
+
+
 # --------------------------- ROUTES ---------------------------
 
 @app.route("/", methods=["GET", "POST"])
@@ -293,63 +315,74 @@ def index():
             return jsonify({"error": "Nama file kosong."}), 400
 
         filename_lower = file.filename.lower()
+        file_bytes = file.read()
 
+        # ============ MODE ZIP ============
         if filename_lower.endswith(".zip"):
-            zip_bytes = file.read()
-            if len(zip_bytes) > MAX_ZIP_SIZE_BYTES:
+            if len(file_bytes) > MAX_ZIP_SIZE_BYTES:
                 return jsonify({"error": f"File ZIP terlalu besar (maks {MAX_ZIP_SIZE_BYTES // (1024*1024)} MB)."}), 400
-
             try:
-                tasks = extract_cookie_files_from_zip(zip_bytes)
+                tasks = extract_cookie_files_from_zip(file_bytes)
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
 
-            results = []
-            with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
-                future_map = {
-                    executor.submit(process_cookie_content, content, fname): fname
-                    for fname, content in tasks
-                }
-                for future in as_completed(future_map):
-                    results.append(future.result())
-
-            results.sort(key=lambda r: r["filename"])
-
-            valid_cookie_strings = []
-            for r in results:
-                if r["valid"] and "cookie_string" in r:
-                    valid_cookie_strings.append(r["cookie_string"])
-
-            tmp_path = "/tmp/valid_cookies.json"
+        # ============ MODE JSON (Array of Strings) ============
+        elif filename_lower.endswith(".json"):
             try:
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    json.dump(valid_cookie_strings, f, indent=2, ensure_ascii=False)
-                download_available = True
+                content = file_bytes.decode("utf-8", errors="ignore")
+                tasks = parse_cookies_json_array(content)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+
+        # ============ MODE TXT (Single Cookie) ============
+        elif filename_lower.endswith(".txt"):
+            try:
+                content = file_bytes.decode("utf-8", errors="ignore")
+                tasks = [(file.filename, content)]
             except Exception as e:
-                download_available = False
-                print(f"Gagal menyimpan file sementara: {e}")
+                return jsonify({"error": f"Gagal membaca file TXT: {str(e)}"}), 400
 
-            success_count = len(valid_cookie_strings)
-            return jsonify({
-                "mode": "zip",
-                "total": len(results),
-                "success": success_count,
-                "failed": len(results) - success_count,
-                "results": results,
-                "download_available": download_available,
-                "download_url": "/download-cookies" if download_available else None,
-            })
+        else:
+            return jsonify({"error": "Format file tidak didukung. Gunakan .zip, .json, atau .txt"}), 400
 
+        # --- Proses paralel untuk semua mode ---
+        results = []
+        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
+            future_map = {
+                executor.submit(process_cookie_content, content, fname): fname
+                for fname, content in tasks
+            }
+            for future in as_completed(future_map):
+                results.append(future.result())
+
+        results.sort(key=lambda r: r["filename"])
+
+        # Kumpulkan yang valid
+        valid_cookie_strings = []
+        for r in results:
+            if r["valid"] and "cookie_string" in r:
+                valid_cookie_strings.append(r["cookie_string"])
+
+        # Simpan ke /tmp
+        tmp_path = "/tmp/valid_cookies.json"
         try:
-            content = file.read().decode("utf-8", errors="ignore")
-            result = process_cookie_content(content, file.filename)
-
-            if not result["valid"]:
-                return jsonify({"error": result.get("error", "Cookie tidak valid.")}), 400
-
-            return jsonify({"valid": True, "message": "Cookie valid, bisa generate NFToken & login Web."})
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(valid_cookie_strings, f, indent=2, ensure_ascii=False)
+            download_available = True
         except Exception as e:
-            return jsonify({"error": f"Terjadi kesalahan internal: {str(e)}"}), 500
+            download_available = False
+            print(f"Gagal menyimpan file sementara: {e}")
+
+        success_count = len(valid_cookie_strings)
+        return jsonify({
+            "mode": "batch" if filename_lower.endswith(".zip") or filename_lower.endswith(".json") else "single",
+            "total": len(results),
+            "success": success_count,
+            "failed": len(results) - success_count,
+            "results": results,
+            "download_available": download_available,
+            "download_url": "/download-cookies" if download_available else None,
+        })
 
     return render_template("index.html")
 
@@ -360,5 +393,3 @@ def download_cookies():
     if not os.path.exists(tmp_path):
         return jsonify({"error": "File tidak ditemukan. Silakan proses ulang."}), 404
     return send_file(tmp_path, as_attachment=True, download_name="cookies.json", mimetype="application/json")
-
-# Untuk Vercel, tidak perlu app.run()
