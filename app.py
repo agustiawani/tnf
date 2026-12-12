@@ -16,7 +16,7 @@ MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_FILES_IN_ZIP = 100
-MAX_CONCURRENT_WORKERS = 3  # Jangan terlalu tinggi agar tidak kena rate-limit Netflix
+MAX_CONCURRENT_WORKERS = 3
 
 # --- Konstanta API Netflix (Mobile API) ---
 NFTOKEN_API_URL = "https://ios.prod.ftl.netflix.com/iosui/user/15.48"
@@ -40,6 +40,7 @@ NFTOKEN_QUERY_PARAMS = {
     "progressive": "false",
     "responseFormat": "json",
 }
+
 NFTOKEN_BASE_HEADERS = {
     "User-Agent": "Argo/15.48.1 (iPhone; iOS 15.8.5; Scale/2.00)",
     "x-netflix.request.attempt": "1",
@@ -83,7 +84,6 @@ def parse_cookie_content(content: str) -> dict:
     cookies = {}
 
     def clean_text(text):
-        # Hapus karakter aneh (seperti kutip miring) yang bikin error latin-1
         if not isinstance(text, str):
             return text
         return text.encode("ascii", "ignore").decode("ascii")
@@ -121,34 +121,22 @@ def parse_cookie_content(content: str) -> dict:
 
     return cookies
 
- def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
-    """
-    Verifikasi Ganda:
-    1. Cek API Mobile (NFToken).
-    2. Cek Web (Membaca HTML untuk mendeteksi Login, Hold Pay, atau Suspend).
-    Mengembalikan (Status, Alasan).
-    """
+
+def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
+    """Verifikasi Ganda: API Mobile & Web (deteksi Hold Pay)."""
     netflix_id = cookies.get("NetflixId")
     secure_netflix_id = cookies.get("SecureNetflixId")
     
     if not netflix_id or not secure_netflix_id:
         return False, "Cookie tidak lengkap"
 
-    # --- FUNGSI BANTUAN BARU ---
     def safe_str(s):
-        """Memastikan string hanya berisi karakter yang aman untuk HTTP (latin-1)."""
         if not isinstance(s, str):
             s = str(s)
-        # Abaikan karakter aneh yang tidak bisa dibaca latin-1 (seperti ’)
         return s.encode('latin-1', 'ignore').decode('latin-1')
-    # ---------------------------
 
-    # ==========================================
     # LANGKAH 1: Verifikasi API Mobile (NFToken)
-    # ==========================================
     session_mobile = requests.Session()
-    
-    # Bersihkan nilai cookie sebelum dimasukkan ke session
     safe_nid = safe_str(urllib.parse.unquote(netflix_id))
     safe_snid = safe_str(urllib.parse.unquote(secure_netflix_id))
     
@@ -180,12 +168,9 @@ def parse_cookie_content(content: str) -> dict:
     finally:
         session_mobile.close()
 
-    # ==========================================
     # LANGKAH 2: Verifikasi Web & Deteksi Hold Pay
-    # ==========================================
     session_web = requests.Session()
     for k, v in cookies.items():
-        # Bersihkan setiap cookie yang akan dimasukkan ke Web Session
         safe_v = safe_str(urllib.parse.unquote(v))
         session_web.cookies.set(k, safe_v, domain=".netflix.com")
         
@@ -194,14 +179,10 @@ def parse_cookie_content(content: str) -> dict:
     try:
         web_resp = session_web.get(WEB_CHECK_URL, timeout=10, allow_redirects=True)
         
-        # Cek 1: Jika redirect ke login
         if "login" in web_resp.url.lower():
             return False, "Cookie mati (Redirect ke Login)"
             
-        # Cek 2: Deteksi Hold Pay dari HTML
         html_lower = web_resp.text.lower()
-        
-        # Daftar kata kunci peringatan tagihan Netflix
         hold_keywords = [
             "update your payment information",
             "unable to process your last payment",
@@ -215,11 +196,9 @@ def parse_cookie_content(content: str) -> dict:
             if keyword in html_lower:
                 return False, "Hold Pay (Tagihan belum dibayar)"
 
-        # Cek 3: Jika redirect ke halaman billing/account (indikasi diblokir)
         if "billing" in web_resp.url.lower() or "yourAccount" in web_resp.url.lower():
-             return False, "Hold Pay / Suspend"
+            return False, "Hold Pay / Suspend"
              
-        # Jika lolos semua pengecekan dan status 200
         if web_resp.status_code == 200:
             return True, "Valid"
             
@@ -230,11 +209,9 @@ def parse_cookie_content(content: str) -> dict:
 
     return False, "Tidak diketahui"
 
+
 def process_cookie_content(content: str, filename: str) -> dict:
-    """
-    Memproses satu konten cookie dan mengembalikan status validasi.
-    Jika valid, mengembalikan string "name1=value1;name2=value2".
-    """
+    """Memproses satu konten cookie dan mengembalikan status validasi."""
     try:
         cookies = parse_cookie_content(content)
         if not cookies:
@@ -243,11 +220,9 @@ def process_cookie_content(content: str, filename: str) -> dict:
         if "NetflixId" not in cookies or "SecureNetflixId" not in cookies:
             return {"filename": filename, "valid": False, "error": "Cookie NetflixId/SecureNetflixId tidak lengkap."}
 
-        # Jalankan pengecekan ganda
         is_valid, reason = check_cookie_validity(cookies)
         
         if is_valid:
-            # Ubah dictionary cookie menjadi format string dipisahkan titik koma
             cookie_string = ";".join(f"{k}={v}" for k, v in cookies.items())
             return {"filename": filename, "valid": True, "cookie_string": cookie_string, "status": reason}
         else:
@@ -319,7 +294,6 @@ def index():
 
         filename_lower = file.filename.lower()
 
-        # ============ MODE ZIP ============
         if filename_lower.endswith(".zip"):
             zip_bytes = file.read()
             if len(zip_bytes) > MAX_ZIP_SIZE_BYTES:
@@ -331,7 +305,6 @@ def index():
                 return jsonify({"error": str(e)}), 400
 
             results = []
-            # Proses paralel
             with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
                 future_map = {
                     executor.submit(process_cookie_content, content, fname): fname
@@ -342,17 +315,14 @@ def index():
 
             results.sort(key=lambda r: r["filename"])
 
-            # Kumpulkan yang valid menjadi list of strings
             valid_cookie_strings = []
             for r in results:
                 if r["valid"] and "cookie_string" in r:
                     valid_cookie_strings.append(r["cookie_string"])
 
-            # Simpan ke /tmp untuk diunduh
             tmp_path = "/tmp/valid_cookies.json"
             try:
                 with open(tmp_path, "w", encoding="utf-8") as f:
-                    # Format yang diminta: Array of strings
                     json.dump(valid_cookie_strings, f, indent=2, ensure_ascii=False)
                 download_available = True
             except Exception as e:
@@ -370,7 +340,6 @@ def index():
                 "download_url": "/download-cookies" if download_available else None,
             })
 
-        # ============ MODE FILE TUNGGAL ============
         try:
             content = file.read().decode("utf-8", errors="ignore")
             result = process_cookie_content(content, file.filename)
