@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import urllib.parse
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,7 +16,7 @@ app = Flask(__name__)
 MAX_ZIP_SIZE_BYTES = 10 * 1024 * 1024
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
-MAX_FILES_IN_ZIP = 600
+MAX_FILES_IN_ZIP = 150
 MAX_CONCURRENT_WORKERS = 3
 
 # --- Konstanta API Netflix ---
@@ -68,7 +69,6 @@ NFTOKEN_BASE_HEADERS = {
     "x-netflix.request.client.timezoneid": "Asia/Jakarta",
 }
 
-# --- Konstanta Web Netflix ---
 WEB_CHECK_URL = "https://www.netflix.com/browse"
 WEB_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -77,8 +77,53 @@ WEB_HEADERS = {
 }
 
 
+def parse_hit_report(content: str) -> list[tuple[str, str]]:
+    """
+    Mendeteksi dan mem-parsing file laporan multi-HIT (seperti hasil tools Telegram)
+    yang berisi baris '• Cookie: NetflixId=...' dan '• Email: ...'.
+    """
+    hits = []
+    lines = content.splitlines()
+    current_email = ""
+    current_hit_num = 0
+
+    for line in lines:
+        stripped = line.strip()
+        if "HIT #" in stripped:
+            m = re.search(r"HIT\s*#(\d+)", stripped)
+            if m:
+                current_hit_num = int(m.group(1))
+                current_email = ""
+
+        if "• Email:" in stripped or stripped.startswith("Email:"):
+            m = re.search(r"Email:\s*([^\s]+)", stripped)
+            if m:
+                current_email = m.group(1)
+
+        if "• Cookie:" in stripped or stripped.startswith("Cookie:"):
+            m = re.search(r"Cookie:\s*(.+)", stripped)
+            if m:
+                cookie_str = m.group(1).strip()
+                if "NetflixId=" in cookie_str:
+                    idx = current_hit_num if current_hit_num else (len(hits) + 1)
+                    name = f"HIT #{idx}"
+                    if current_email:
+                        name += f" - {current_email}"
+                    hits.append((name, cookie_str))
+
+    if hits:
+        return hits
+
+    # Fallback jika ada beberapa NetflixId tersebar dalam teks
+    matches = re.findall(r"(NetflixId=[^\s]+(?:;\s*SecureNetflixId=[^\s]+)?)", content)
+    if matches:
+        return [(f"HIT #{i + 1}", m) for i, m in enumerate(matches)]
+
+    return []
+
+
 def parse_cookie_content(content: str) -> dict:
-    """Mem-parsing konten cookie (JSON array, Netscape, atau string mentah)."""
+    """Mem-parsing konten cookie (JSON array, Netscape, string mentah, atau regex)."""
     content = content.strip()
     cookies = {}
 
@@ -101,7 +146,7 @@ def parse_cookie_content(content: str) -> dict:
     except json.JSONDecodeError:
         pass
 
-    # 2. Netscape
+    # 2. Netscape (tab-separated)
     for line in content.splitlines():
         line = line.strip()
         if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
@@ -116,31 +161,46 @@ def parse_cookie_content(content: str) -> dict:
     for pair in content.split(";"):
         if "=" in pair:
             key, value = pair.split("=", 1)
-            cookies[clean_text(key.strip())] = clean_text(value.strip())
+            key_clean = clean_text(key.strip())
+            val_clean = clean_text(value.strip())
+            if key_clean and val_clean:
+                cookies[key_clean] = val_clean
+
+    # 4. Regex fallback khusus NetflixId / SecureNetflixId jika ada teks campuran
+    if "NetflixId" not in cookies:
+        nid_match = re.search(r"NetflixId=([^\s;]+)", content)
+        if nid_match:
+            cookies["NetflixId"] = clean_text(nid_match.group(1))
+    if "SecureNetflixId" not in cookies:
+        snid_match = re.search(r"SecureNetflixId=([^\s;]+)", content)
+        if snid_match:
+            cookies["SecureNetflixId"] = clean_text(snid_match.group(1))
 
     return cookies
 
 
 def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
-    """Verifikasi Ganda: API Mobile & Web (deteksi Hold Pay)."""
+    """Verifikasi Ganda: API Mobile & Web (deteksi Hold Pay). Hanya wajib NetflixId."""
     netflix_id = cookies.get("NetflixId")
     secure_netflix_id = cookies.get("SecureNetflixId")
-    
-    if not netflix_id or not secure_netflix_id:
-        return False, "Cookie tidak lengkap"
+
+    if not netflix_id:
+        return False, "Cookie NetflixId tidak ditemukan"
 
     def safe_str(s):
         if not isinstance(s, str):
             s = str(s)
-        return s.encode('latin-1', 'ignore').decode('latin-1')
+        return s.encode("latin-1", "ignore").decode("latin-1")
 
     # LANGKAH 1: Verifikasi API Mobile
     session_mobile = requests.Session()
     safe_nid = safe_str(urllib.parse.unquote(netflix_id))
-    safe_snid = safe_str(urllib.parse.unquote(secure_netflix_id))
-    
     session_mobile.cookies.set("NetflixId", safe_nid, domain=".netflix.com")
-    session_mobile.cookies.set("SecureNetflixId", safe_snid, domain=".netflix.com")
+
+    if secure_netflix_id:
+        safe_snid = safe_str(urllib.parse.unquote(secure_netflix_id))
+        session_mobile.cookies.set("SecureNetflixId", safe_snid, domain=".netflix.com")
+
     session_mobile.headers.update(NFTOKEN_BASE_HEADERS)
 
     try:
@@ -172,15 +232,13 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
     for k, v in cookies.items():
         safe_v = safe_str(urllib.parse.unquote(v))
         session_web.cookies.set(k, safe_v, domain=".netflix.com")
-        
+
     session_web.headers.update(WEB_HEADERS)
 
     try:
         web_resp = session_web.get(WEB_CHECK_URL, timeout=10, allow_redirects=True)
-        
-        if "login" in web_resp.url.lower():
-            return False, "Cookie mati (Redirect ke Login)"
-            
+
+        # Cek teks Hold Pay terlebih dahulu
         html_lower = web_resp.text.lower()
         hold_keywords = [
             "update your payment information",
@@ -190,17 +248,23 @@ def check_cookie_validity(cookies: dict) -> tuple[bool, str]:
             "your account is on hold",
             "akun anda ditangguhkan",
         ]
-        
         for keyword in hold_keywords:
             if keyword in html_lower:
                 return False, "Hold Pay (Tagihan belum dibayar)"
 
-        if "billing" in web_resp.url.lower() or "yourAccount" in web_resp.url.lower():
+        if "login" in web_resp.url.lower():
+            # Jika hanya ada NetflixId (tanpa SecureNetflixId), redirect login di web wajar.
+            # Selama API Mobile berhasil generate token, anggap valid.
+            if not secure_netflix_id:
+                return True, "Valid (Mobile API)"
+            return False, "Cookie mati (Redirect ke Login)"
+
+        if "billing" in web_resp.url.lower() or "youraccount" in web_resp.url.lower():
             return False, "Hold Pay / Suspend"
-             
+
         if web_resp.status_code == 200:
             return True, "Valid"
-            
+
     except RequestException:
         return False, "Gagal cek Web"
     finally:
@@ -215,24 +279,24 @@ def process_cookie_content(content: str, filename: str) -> dict:
         cookies = parse_cookie_content(content)
         if not cookies:
             return {"filename": filename, "valid": False, "error": "Tidak ada cookie valid."}
-        
-        if "NetflixId" not in cookies or "SecureNetflixId" not in cookies:
-            return {"filename": filename, "valid": False, "error": "Cookie NetflixId/SecureNetflixId tidak lengkap."}
+
+        if "NetflixId" not in cookies:
+            return {"filename": filename, "valid": False, "error": "Cookie NetflixId tidak ditemukan."}
 
         is_valid, reason = check_cookie_validity(cookies)
-        
+
         if is_valid:
             cookie_string = ";".join(f"{k}={v}" for k, v in cookies.items())
             return {"filename": filename, "valid": True, "cookie_string": cookie_string, "status": reason}
         else:
             return {"filename": filename, "valid": False, "error": reason}
-            
+
     except Exception as e:
         return {"filename": filename, "valid": False, "error": f"Error: {str(e)}"}
 
 
 def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
-    """Ekstrak file .txt/.json dari ZIP."""
+    """Ekstrak file .txt/.json dari ZIP. Jika berisi laporan multi-HIT, otomatis dipecah."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile:
@@ -251,30 +315,36 @@ def extract_cookie_files_from_zip(zip_bytes: bytes) -> list[tuple[str, str]]:
                 continue
             if not base.lower().endswith((".txt", ".json")):
                 continue
-
             if info.file_size > MAX_FILE_SIZE_BYTES:
                 continue
 
             total_uncompressed += info.file_size
             if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
-                raise ValueError(f"Total ukuran file melebihi batas {MAX_TOTAL_UNCOMPRESSED_BYTES // (1024*1024)} MB.")
-
+                raise ValueError(f"Total ukuran file melebihi batas {MAX_TOTAL_UNCOMPRESSED_BYTES // (1024 * 1024)} MB.")
             candidates.append(info)
 
         if not candidates:
             raise ValueError("Tidak ada file .txt atau .json di dalam ZIP.")
-
-        if len(candidates) > MAX_FILES_IN_ZIP:
-            raise ValueError(f"Jumlah file ({len(candidates)}) melebihi batas maksimal {MAX_FILES_IN_ZIP}.")
 
         extracted = []
         for info in candidates:
             try:
                 raw = zf.read(info.filename)
                 text = raw.decode("utf-8", errors="ignore")
+
+                # Cek apakah file .txt adalah laporan multi-HIT
+                if info.filename.lower().endswith(".txt") and ("• Cookie:" in text or "Cookie:" in text):
+                    hits = parse_hit_report(text)
+                    if len(hits) > 1:
+                        extracted.extend(hits)
+                        continue
+
                 extracted.append((info.filename, text))
             except Exception:
                 extracted.append((info.filename, ""))
+
+        if len(extracted) > MAX_FILES_IN_ZIP:
+            raise ValueError(f"Jumlah file/HIT ({len(extracted)}) melebihi batas maksimal {MAX_FILES_IN_ZIP}.")
 
         return extracted
 
@@ -285,20 +355,20 @@ def parse_cookies_json_array(content: str) -> list[tuple[str, str]]:
         data = json.loads(content)
     except json.JSONDecodeError:
         raise ValueError("File JSON tidak valid.")
-    
+
     if not isinstance(data, list):
         raise ValueError("Format cookies.json harus berupa array of strings.")
-    
+
     extracted = []
     for idx, item in enumerate(data):
         if not isinstance(item, str):
-            continue  # lewati jika bukan string
+            continue
         fname = f"cookie_{idx + 1}.txt"
         extracted.append((fname, item))
-    
+
     if not extracted:
         raise ValueError("Tidak ada cookie string valid di dalam array JSON.")
-    
+
     return extracted
 
 
@@ -320,7 +390,7 @@ def index():
         # ============ MODE ZIP ============
         if filename_lower.endswith(".zip"):
             if len(file_bytes) > MAX_ZIP_SIZE_BYTES:
-                return jsonify({"error": f"File ZIP terlalu besar (maks {MAX_ZIP_SIZE_BYTES // (1024*1024)} MB)."}), 400
+                return jsonify({"error": f"File ZIP terlalu besar (maks {MAX_ZIP_SIZE_BYTES // (1024 * 1024)} MB)."}), 400
             try:
                 tasks = extract_cookie_files_from_zip(file_bytes)
             except ValueError as e:
@@ -334,18 +404,22 @@ def index():
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
 
-        # ============ MODE TXT (Single Cookie) ============
+        # ============ MODE TXT (Single Cookie atau Laporan Multi-HIT) ============
         elif filename_lower.endswith(".txt"):
             try:
                 content = file_bytes.decode("utf-8", errors="ignore")
-                tasks = [(file.filename, content)]
+                hits = parse_hit_report(content)
+                if hits:
+                    tasks = hits
+                else:
+                    tasks = [(file.filename, content)]
             except Exception as e:
                 return jsonify({"error": f"Gagal membaca file TXT: {str(e)}"}), 400
 
         else:
             return jsonify({"error": "Format file tidak didukung. Gunakan .zip, .json, atau .txt"}), 400
 
-        # --- Proses paralel untuk semua mode ---
+        # --- Proses paralel ---
         results = []
         with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
             future_map = {
@@ -357,13 +431,11 @@ def index():
 
         results.sort(key=lambda r: r["filename"])
 
-        # Kumpulkan yang valid
         valid_cookie_strings = []
         for r in results:
             if r["valid"] and "cookie_string" in r:
                 valid_cookie_strings.append(r["cookie_string"])
 
-        # Simpan ke /tmp
         tmp_path = "/tmp/valid_cookies.json"
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
@@ -375,7 +447,7 @@ def index():
 
         success_count = len(valid_cookie_strings)
         return jsonify({
-            "mode": "batch" if filename_lower.endswith(".zip") or filename_lower.endswith(".json") else "single",
+            "mode": "batch" if len(tasks) > 1 or filename_lower.endswith((".zip", ".json")) else "single",
             "total": len(results),
             "success": success_count,
             "failed": len(results) - success_count,
