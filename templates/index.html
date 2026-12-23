@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Netflix Cookie Validator & Combiner</title>
     <style>
-        body { font-family: system-ui, -apple-system, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #f9fafb; color: #111827; }
+        body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; background: #f9fafb; color: #111827; }
         .container { background: white; border: 1px solid #e5e7eb; padding: 2rem; border-radius: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         h1 { font-size: 1.5rem; margin-top: 0; color: #e50914; }
         p { color: #4b5563; line-height: 1.5; }
@@ -25,18 +25,22 @@
         th { background: #f9fafb; font-weight: 600; }
         tr.row-error td { background: #fef2f2; color: #991b1b; }
         tr.row-success td { background: #f0fdf4; }
-        .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+        .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; display: inline-block; }
         .badge.ok { background: #d1fae5; color: #065f46; }
         .badge.fail { background: #fee2e2; color: #991b1b; }
         .badge.hold { background: #fef08a; color: #854d0e; }
+        .badge.plan { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+        .badge.plan-premium { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+        .badge.plan-standard { background: #dbeafe; color: #1e40af; border: 1px solid #bfdbfe; }
+        .badge.plan-basic { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
         .download-btn { display: inline-block; margin-top: 1rem; padding: 0.75rem 1.5rem; background: #2563eb; color: white; text-decoration: none; border-radius: 0.375rem; font-weight: 600; margin-bottom: 1rem; }
         .download-btn:hover { background: #1d4ed8; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>Netflix Cookie Validator (Strict)</h1>
-        <p>Unggah file <strong>.zip</strong>, <strong>.json</strong> (array of strings), atau <strong>.txt</strong> (single cookie). Sistem akan mengecek API, Login Web, dan mendeteksi <em>Hold Pay</em>, lalu menggabungkan yang valid ke <code>cookies.json</code>.</p>
+        <h1>Netflix Cookie Validator (Strict + Plan Info)</h1>
+        <p>Unggah file <strong>.zip</strong>, <strong>.json</strong> (array of strings), atau <strong>.txt</strong> (single cookie / laporan multi-HIT). Sistem akan mengecek API, Login Web, mendeteksi <em>Hold Pay</em>, serta menampilkan <strong>Paket/Plan</strong> akun.</p>
 
         <form id="upload-form" enctype="multipart/form-data">
             <div class="form-group">
@@ -45,7 +49,7 @@
             <button type="submit" id="submit-btn">Validasi & Gabungkan</button>
         </form>
 
-        <div id="spinner" class="spinner">Memeriksa cookie (API + Web + Hold Pay)… mohon tunggu.</div>
+        <div id="spinner" class="spinner">Memeriksa cookie & paket (API + Web + Hold Pay)… mohon tunggu.</div>
         <div id="result"></div>
     </div>
 
@@ -91,25 +95,36 @@
             }
         });
 
+        function getPlanBadgeClass(plan) {
+            const p = (plan || '').toLowerCase();
+            if (p.includes('premium') || p.includes('uhd') || p.includes('4k')) return 'plan-premium';
+            if (p.includes('standard') || p.includes('standar')) return 'plan-standard';
+            if (p.includes('basic') || p.includes('dasar') || p.includes('mobil')) return 'plan-basic';
+            return 'plan';
+        }
+
         function renderResults(data) {
             const rows = data.results.map(r => {
                 const isOk = r.valid === true;
                 const filename = escapeHtml(r.filename);
-                
-                let badge = '';
+                const plan = r.plan && r.plan !== 'Tidak diketahui' ? r.plan : '-';
+                const planBadge = plan !== '-'
+                    ? `<span class="badge ${getPlanBadgeClass(plan)}">${escapeHtml(plan)}</span>`
+                    : `<span style="color:#9ca3af;">-</span>`;
+
+                let statusBadge = '';
                 if (isOk) {
-                    badge = `<span class="badge ok">VALID</span>`;
+                    statusBadge = `<span class="badge ok">VALID</span>`;
+                } else if (r.error && r.error.includes("Hold Pay")) {
+                    statusBadge = `<span class="badge hold">HOLD PAY</span> — <em>${escapeHtml(r.error)}</em>`;
                 } else {
-                    if (r.error && r.error.includes("Hold Pay")) {
-                        badge = `<span class="badge hold">HOLD PAY</span> — <em>${escapeHtml(r.error)}</em>`;
-                    } else {
-                        badge = `<span class="badge fail">MATI</span> — <em>${escapeHtml(r.error || 'Gagal')}</em>`;
-                    }
+                    statusBadge = `<span class="badge fail">MATI</span> — <em>${escapeHtml(r.error || 'Gagal')}</em>`;
                 }
 
                 return `<tr class="${isOk ? 'row-success' : 'row-error'}">
                     <td>${filename}</td>
-                    <td>${badge}</td>
+                    <td>${planBadge}</td>
+                    <td>${statusBadge}</td>
                 </tr>`;
             }).join('');
 
@@ -126,7 +141,13 @@
                 </div>
                 ${downloadHtml}
                 <table>
-                    <thead><tr><th>Nama File</th><th>Status Validasi</th></tr></thead>
+                    <thead>
+                        <tr>
+                            <th>Nama File</th>
+                            <th>Paket / Plan</th>
+                            <th>Status Validasi</th>
+                        </tr>
+                    </thead>
                     <tbody>${rows}</tbody>
                 </table>`;
         }
